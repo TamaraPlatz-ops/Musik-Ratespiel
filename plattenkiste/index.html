@@ -61,7 +61,7 @@ ol{padding-left:1.4em}li{margin:4px 0}
 
 <section class="card hidden" id="vRead">
 <h2>Bibliothek für die Plattenkiste einlesen</h2>
-<p>Liest deine Lieblingssongs, alle eigenen Playlists samt Inhalt, deine Top-Songs der letzten Wochen, Monate und Jahre und deinen Verlauf. Bei großen Bibliotheken dauert das ein paar Minuten.</p>
+<p>Podcasts und Hörbücher werden ausgelassen. Liest deine Lieblingssongs, alle eigenen Playlists samt Inhalt, deine Top-Songs der letzten Wochen, Monate und Jahre und deinen Verlauf. Bei großen Bibliotheken dauert das ein paar Minuten.</p>
 <button id="read">Bibliothek einlesen</button>
 <div class="bar"><span id="fill"></span></div><p class="mut" id="step"></p>
 <div id="readRes" class="hidden">
@@ -70,6 +70,7 @@ ol{padding-left:1.4em}li{margin:4px 0}
 <button class="alt" id="copy">Kopieren</button>
 <textarea id="out" readonly class="hidden"></textarea>
 </div>
+<p class="mut" id="hist">Hörverlauf: wird ab jetzt bei jedem Öffnen dieser Seite mitgeschrieben.</p>
 <button class="ghost" id="logout">Abmelden</button>
 </section>
 </main>
@@ -102,13 +103,22 @@ async function api(path,opts={},tries=0){const t=await token();const r=await fet
   if(r.status===204||r.status===202)return null;let j=null;try{j=await r.json()}catch(e){}
   if(!r.ok){const e=new Error((j&&j.error&&j.error.message)||("HTTP "+r.status));e.status=r.status;throw e}return j}
 async function pages(path,cap,on){let url=path,out=[];while(url&&out.length<cap){const j=await api(url);const it=j.items||[];out.push(...it);on&&on(out.length,j.total);url=j.next}return out}
+const SPOKEN=/\b(kapitel|chapter|folge|teil)\s*\d+|h[öo]rbuch|h[öo]rspiel|audiobook|ungek[üu]rzt|gek[üu]rzt|lesung|podcast|episode \d+|\bcd\s*\d+\s*[-:]|^\d{1,3}\s*[-.:)]\s|track \d+$/i;
+const isMusic=tr=>tr&&tr.type==="track"&&!tr.is_local&&!SPOKEN.test(tr.name||"")&&!SPOKEN.test((tr.album&&tr.album.name)||"");
+const HK="pk_hist";
+const histLoad=()=>{try{return JSON.parse(localStorage.getItem(HK)||"null")||{since:null,cursor:0,plays:0,t:{}}}catch(e){return{since:null,cursor:0,plays:0,t:{}}}};
+async function syncHistory(){const h=histLoad();let j;try{j=await api("/me/player/recently-played?limit=50"+(h.cursor?"&after="+h.cursor:""))}catch(e){return h}
+  let max=h.cursor||0,n=0;for(const x of (j.items||[])){const ms=Date.parse(x.played_at);if(!(ms>(h.cursor||0)))continue;max=Math.max(max,ms);const tr=x.track;if(!isMusic(tr))continue;
+    const o=h.t[tr.id]||(h.t[tr.id]={t:tr.name,a:(tr.artists||[]).map(a=>a.name).join(", "),y:((tr.album&&tr.album.release_date)||"").slice(0,4),n:0,f:x.played_at.slice(0,10)});o.n++;o.lp=x.played_at.slice(0,10);n++}
+  h.cursor=max;h.plays+=n;if(!h.since)h.since=new Date().toISOString().slice(0,10);h.synced=new Date().toISOString();try{localStorage.setItem(HK,JSON.stringify(h))}catch(e){}showHist(h,n);return h}
+function showHist(h,n){const el=$("hist");if(!el)return;const c=Object.keys(h.t).length;el.textContent=`Hörverlauf seit ${new Date(h.since).toLocaleDateString("de-DE")}: ${h.plays} Wiedergaben, ${c} verschiedene Songs.`+(n!==undefined?` Gerade ${n} neue dazu.`:"")}
 const prog=(p,t)=>{$("fill").style.width=Math.round(p)+"%";$("step").textContent=t};
 
 async function readLib(){
   $("read").disabled=true;$("readRes").classList.add("hidden");msg("");
   try{
     const me=await api("/me");const T=new Map();
-    const add=(tr,f)=>{if(!tr||!tr.id||tr.type!=="track")return;let o=T.get(tr.id);if(!o){o={t:tr.name,a:(tr.artists||[]).map(a=>a.name).join(", "),y:((tr.album&&tr.album.release_date)||"").slice(0,4)};T.set(tr.id,o)}f(o)};
+    const add=(tr,f)=>{if(!tr||!tr.id||!isMusic(tr))return;let o=T.get(tr.id);if(!o){o={t:tr.name,a:(tr.artists||[]).map(a=>a.name).join(", "),y:((tr.album&&tr.album.release_date)||"").slice(0,4)};T.set(tr.id,o)}f(o)};
     prog(3,"Lieblingssongs …");
     const liked=await pages("/me/tracks?limit=50",10000,(n,t)=>prog(3+27*n/(t||n),"Lieblingssongs: "+n+(t?" von "+t:"")));
     liked.forEach(x=>add(x.track,o=>{o.l=(x.added_at||"").slice(0,7)}));
@@ -116,13 +126,14 @@ async function readLib(){
     for(const k in ranges){const it=await pages("/me/top/tracks?limit=50&time_range="+ranges[k],100);it.forEach((tr,i)=>add(tr,o=>{o["t"+k]=i+1}))}
     const artists={};for(const k in ranges){const it=await pages("/me/top/artists?limit=50&time_range="+ranges[k],100);artists[k]=it.map(a=>a.name);if(k==="L")artists.g=[...new Set(it.flatMap(a=>a.genres||[]))].slice(0,80)}
     prog(40,"Verlauf …");const rec=await api("/me/player/recently-played?limit=50");(rec.items||[]).forEach(x=>add(x.track,o=>{o.r=1}));
+    const H=await syncHistory();for(const [id,ht] of Object.entries(H.t)){let o=T.get(id);if(!o){o={t:ht.t,a:ht.a,y:ht.y};T.set(id,o)}o.n=ht.n;o.lp=ht.lp}
     let followed=[];try{let u="/me/following?type=artist&limit=50";while(u&&followed.length<1000){const j=await api(u);followed.push(...j.artists.items.map(a=>a.name));u=j.artists.next}}catch(e){}
     prog(45,"Playlists …");const pls=await pages("/me/playlists?limit=50",1000);
     const own=pls.filter(p=>p.owner&&p.owner.id===me.id);const names=[];
     for(let i=0;i<own.length;i++){const p=own[i];prog(45+53*i/Math.max(own.length,1),"Playlist "+(i+1)+" von "+own.length+": "+p.name);const pi=names.length;names.push(p.name);
       try{const it=await pages("/playlists/"+p.id+"/items?limit=50",3000);it.forEach(x=>add(x.item||x.track,o=>{(o.p=o.p||[]).push(pi)}))}catch(e){}}
     const tracks=[...T.entries()].map(([id,o])=>({i:id,...o}));
-    const data={v:1,at:new Date().toISOString().slice(0,10),playlists:names,other_playlists:pls.filter(p=>!own.includes(p)).map(p=>p.name).slice(0,200),top_artists:artists,followed,tracks};
+    const data={v:2,hist_since:(histLoad().since||null),at:new Date().toISOString().slice(0,10),playlists:names,other_playlists:pls.filter(p=>!own.includes(p)).map(p=>p.name).slice(0,200),top_artists:artists,followed,tracks};
     const txt="PLATTENKISTE1"+JSON.stringify(data);$("out").value=txt;
     const st=[["Songs",tracks.length],["Lieblingssongs",liked.length],["Eigene Playlists",own.length],["Gefolgte Künstler",followed.length]];
     $("stats").textContent="";for(const [k,v] of st){const d=document.createElement("div");const b=document.createElement("b");b.textContent=v;d.append(b,document.createTextNode(k));$("stats").appendChild(d)}
@@ -149,7 +160,7 @@ async function boot(){for(const v of["vSetup","vLogin","vAdd","vRead"])$(v).clas
   if(!cid()){$("vSetup").classList.remove("hidden");return}
   if(!LS.get("refresh")&&!LS.get("access")){$("vLogin").classList.remove("hidden");return}
   const job=parseAdd();if(job){$("addName").textContent=job.name;$("addCount").textContent=job.ids.length;$("doAdd").onclick=()=>doAdd(job);$("vAdd").classList.remove("hidden")}
-  $("vRead").classList.remove("hidden")}
+  $("vRead").classList.remove("hidden");showHist(histLoad());syncHistory()}
 boot();
 }
 </script>
